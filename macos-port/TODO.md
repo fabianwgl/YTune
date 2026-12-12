@@ -319,13 +319,13 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M25 `play <query>` finds nothing
-- Status: todo
+- Status: done
 - Worker: haiku (investigate first, report before changing code)
 - Files: crates/ytune-core/src/innertube/ (search parsing), crates/ytune-service/src/queue_session.rs (`play_query`)
 - Change: check after M07. Seen on 2026-12-12: `ytune-tui play never gonna give you up` gave an empty queue, but that run used the fake player, which makes the service offline (`serve_as` sets `offline` with `fake`), so it may not be a bug. Re-check on a real isolated service; if the queue stays empty, find out whether it is the search filter, the parser, or region/language, and whether Linux behaves the same (then it belongs upstream).
 - Acceptance: `macos-port/iso.sh 'yton && "$B" play never gonna give you up && sleep 20 && "$B" queue --json | grep -q "\"videoId\""'` exits 0, or the item explains why it is upstream's.
 - Needs-user: n
-- Evidence:
+- Evidence: implementer: on a real isolated service (after M07) the acceptance exits 0: the search queued "Never Gonna Give You Up" (Rick Astley). Not a bug: the earlier run used the fake player, which makes the service offline. No code change (2026-12-12).
 - Verdict:
 
 ### M26 Recovery restarts the track from 0:00
