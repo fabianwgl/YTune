@@ -93,21 +93,23 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M07 Hidden player backend
-- Status: todo
+- Status: done
 - Worker: opus
 - Files: crates/ytune-service/src/player/macos.rs, apps/ytune-tui/src/main.rs (`--play-test` runs under the host)
 - Change: a player is a borderless tao window kept off-screen, holding a wry WebView with:
   - `with_autoplay(true)` and `with_background_throttling(Disabled)`;
   - init scripts `window.__YTL_LEAN_CSS = …` + `BRIDGE_JS`;
   - an IPC handler that emits each message, `about:blank` first, then `tui-ready` / `tui-error`;
-  - a WebKit store: `with_incognito(true)` when the data folder is under the temp folder (test runs leave nothing behind), else `with_data_store_identifier(id)` with `id` = a fixed hash of the data folder (FNV-1a, the same with every Rust version).
+  - a WebKit store: `with_incognito(true)` when the data folder is under the temp folder (test runs leave nothing behind), else `with_data_store_identifier(id)` with `id` = a fixed hash of the data folder (FNV-1a, the same with every Rust version);
+  - the user agent of this macOS's Safari (found while building it: WKWebView's own user agent names no browser and gets YouTube Music's "browser not supported" page, so `movie_player` never appears);
+  - on consent.youtube.com, a click on the page's own "Reject all" form, at most twice per session (found while building it: in some regions a signed-out profile is sent there first, and nobody can click it in a hidden player).
   
   PCmds: `Load`, `Cmd`, `Eval`, `Reload`, `SetAd` (resize 1280×720 / 480×360), `Recreate` and `Shutdown` (drop the WebView, then the window; the loop stays). Same behavior as `win.rs`, which is the reference. With `YTUNE_TEST_MUTE=1` (set by iso.sh), every player the backend creates is muted (service and `--play-test`).
 - Acceptance, both must pass:
   1. `macos-port/iso.sh 'set -o pipefail 2>/dev/null; "$B" --play-test dQw4w9WgXcQ 90 | tee "$XDG_DATA_HOME/pt.txt"; grep -q "PLAY-TEST OK" "$XDG_DATA_HOME/pt.txt"'` exits 0.
   2. `macos-port/iso.sh 'yton && ytplay dQw4w9WgXcQ && sleep 40 && "$B" status --json > "$XDG_DATA_HOME/s.json" && grep -q "\"playing\": true" "$XDG_DATA_HOME/s.json"'` exits 0: the service itself plays.
 - Needs-user: n (a person can also confirm audio after unmuting)
-- Evidence:
+- Evidence: implementer: acceptance 1 printed `PLAY-TEST OK: playback advanced (yt-time events: 22)`, exit 0; acceptance 2 exit 0 (`"playing": true`, `"muted": true`, `"volume": 0`) (2026-12-12). Events arrive every ~4 s while hidden: M08.
 - Verdict:
 
 ### M08 No throttling while hidden

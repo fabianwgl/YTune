@@ -3,19 +3,57 @@
 // thread runs a host loop for its whole life (`host_main`), the usual code (service loop, play test)
 // runs on a worker thread, and players are created and driven through the host with messages.
 // Without a running host there is no player (the TUI's own main thread is the terminal).
-use super::{Emit, PCmd};
+use super::{bridge_cmd, Emit, PCmd};
+use serde_json::json;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 use std::time::Duration;
+use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use tao::platform::run_return::EventLoopExtRunReturn;
+use tao::window::{Window, WindowBuilder};
+use wry::{BackgroundThrottlingPolicy, WebView, WebViewBuilder, WebViewBuilderExtDarwin};
 
 pub(super) const NO_HOST: &str = "the web player is not available on this platform yet (browse-only)";
+const BRIDGE_JS: &str = ytune_core::player::BRIDGE_JS;
+const LEAN_CSS: &str = ytune_core::player::LEAN_CSS;
+/// WKWebView's own user agent names no browser, and YouTube Music answers it with its "browser not
+/// supported" page: present the engine as the Safari of this macOS (the fixed parts are what Safari
+/// itself sends).
+fn safari_ua() -> String {
+    let major = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
+    // Safari 17 came with macOS 14 and 18 with 15; since macOS 26 both share the number (a build made
+    // with an older SDK may be told 16 on macOS 26)
+    let safari = match major {
+        ..=15 => major + 3,
+        16..=25 => 26,
+        _ => major,
+    };
+    format!("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{safari}.0 Safari/605.1.15")
+}
+/// The consent page YouTube shows a profile that never answered its cookie question (in some
+/// regions, signed out) cannot be clicked in a hidden player: answer it with its own "Reject all"
+/// form (the one with `set_eom=true`; "Accept all" also sends `set_ytc`/`set_apyt`). At most twice per
+/// session, so a changed page cannot loop.
+const CONSENT_JS: &str = r#"if (location.host === 'consent.youtube.com') addEventListener('DOMContentLoaded', () => {
+  const tries = +(sessionStorage.getItem('ytl-consent') || 0);
+  if (tries >= 2) return;
+  const f = [...document.querySelectorAll('form')].find(f => f.querySelector('input[name="set_eom"][value="true"]') && !f.querySelector('input[name="set_apyt"],input[name="set_ytc"]'));
+  const b = f && f.querySelector('button,input[type="submit"]');
+  if (!b) return;
+  sessionStorage.setItem('ytl-consent', String(tries + 1));
+  b.click();
+});"#;
+/// Where the player window lives: off every screen, but shown.
+const OFF_SCREEN: f64 = -4000.0;
+/// Test runs (YTUNE_TEST_MUTE=1): the page's player stays muted, through its own API (so the page
+/// reports it), and every media element too.
+const TEST_MUTE_JS: &str = "setInterval(() => { const p = document.getElementById('movie_player'); if (p && p.mute && p.isMuted && !p.isMuted()) p.mute(); document.querySelectorAll('video,audio').forEach(v => { v.muted = true; }); }, 250);";
 
 pub(super) enum HostMsg {
     /// A new player on the shared profile `dir`; `ready` gets the result once it exists.
@@ -112,21 +150,153 @@ pub(super) fn spawn(dir: PathBuf, emit: Emit) -> Result<Box<dyn Fn(PCmd) -> bool
     Ok(Box::new(move |c| post(HostMsg::Cmd(id, c))))
 }
 
-/// One hidden player (filled in by the backend items that follow).
+/// WebKit ignores wry's data folder on macOS, so each data folder gets its own website data store,
+/// named by a stable hash of the folder path (FNV-1a: the same id with every Rust version, so the
+/// sign-in survives updates, and a throwaway data folder never sees the real sign-in).
+fn store_id(dir: &Path) -> [u8; 16] {
+    // the canonical path: another spelling of the same folder (/var vs /private/var) keeps its store
+    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let path = real.to_string_lossy();
+    let mut id = [0u8; 16];
+    for (i, basis) in [0xcbf2_9ce4_8422_2325u64, 0x8422_2325_cbf2_9ce4].into_iter().enumerate() {
+        let h = path.bytes().fold(basis, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+        id[i * 8..i * 8 + 8].copy_from_slice(&h.to_be_bytes());
+    }
+    // the layout of a version 4 UUID (WebKit takes the 16 bytes as an NSUUID)
+    id[6] = (id[6] & 0x0f) | 0x40;
+    id[8] = (id[8] & 0x3f) | 0x80;
+    id
+}
+
+/// Test runs keep their data folder under the temp folder: they get a non-persistent store, so nothing
+/// of theirs stays in WebKit's own folders.
+fn under_temp(dir: &Path) -> bool {
+    let _ = std::fs::create_dir_all(dir);
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(dir).starts_with(real(&std::env::temp_dir()))
+}
+
+fn watch_url(id: &str) -> String {
+    format!("https://music.youtube.com/watch?v={id}")
+}
+
+/// One hidden player: a borderless window kept off-screen (shown, like on Windows and Linux: a never
+/// shown web view is the first one WebKit slows down) with the official web player in it.
 struct Player {
-    _id: u64,
-    _dir: PathBuf,
-    _emit: Emit,
+    emit: Emit,
+    /// the WebKit store of this data folder; None = a throwaway one (data folder under the temp folder)
+    store: Option<[u8; 16]>,
+    window: Window,
+    wv: Option<WebView>,
+    on_watch: bool,
+    ad_layout: bool,
 }
 
 impl Player {
-    fn new(id: u64, dir: PathBuf, emit: Emit, _target: &EventLoopWindowTarget<HostMsg>) -> Result<Player, String> {
-        let _ = (id, dir, emit);
-        Err(NO_HOST.into())
+    fn new(_id: u64, dir: PathBuf, emit: Emit, target: &EventLoopWindowTarget<HostMsg>) -> Result<Player, String> {
+        let window = WindowBuilder::new()
+            .with_title("YTune player")
+            .with_decorations(false)
+            .with_focused(false)
+            .with_inner_size(LogicalSize::new(480.0, 360.0))
+            .with_position(LogicalPosition::new(OFF_SCREEN, OFF_SCREEN))
+            .build(target)
+            .map_err(|e| e.to_string())?;
+        let store = (!under_temp(&dir)).then(|| store_id(&dir));
+        let mut p = Player { emit, store, window, wv: None, on_watch: false, ad_layout: false };
+        // about:blank until the first track: cookies can be read before anything plays
+        p.build("about:blank");
+        Ok(p)
+    }
+
+    fn build(&mut self, url: &str) {
+        self.wv = None;
+        let lean_js = format!("window.__YTL_LEAN_CSS = {};", serde_json::to_string(LEAN_CSS).unwrap());
+        let emit = self.emit.clone();
+        let mut b = WebViewBuilder::new()
+            .with_url(url)
+            .with_user_agent(&safari_ua())
+            .with_autoplay(true)
+            .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
+            .with_initialization_script(CONSENT_JS)
+            .with_initialization_script(&lean_js)
+            .with_initialization_script(BRIDGE_JS)
+            .with_ipc_handler(move |req| emit(serde_json::from_str(req.body()).unwrap_or_default()));
+        b = match self.store {
+            Some(id) => b.with_data_store_identifier(id),
+            None => b.with_incognito(true),
+        };
+        if std::env::var("YTUNE_TEST_MUTE").is_ok_and(|v| v == "1") {
+            b = b.with_initialization_script(TEST_MUTE_JS);
+        }
+        let built = b.build(&self.window);
+        match built {
+            Ok(wv) => {
+                self.on_watch = url.contains("music.youtube.com/watch");
+                self.wv = Some(wv);
+                (self.emit)(json!({ "ev": "tui-ready", "p": { "url": url } }));
+            }
+            Err(e) => (self.emit)(json!({ "ev": "tui-error", "p": { "where": "webview", "e": e.to_string() } })),
+        }
+    }
+
+    fn eval(&self, js: &str) {
+        if let Some(w) = &self.wv {
+            let _ = w.evaluate_script(js);
+        }
+    }
+
+    fn place(&self) {
+        // desktop size while an ad runs so YouTube lays out its skip button
+        let (w, h) = if self.ad_layout { (1280.0, 720.0) } else { (480.0, 360.0) };
+        self.window.set_inner_size(LogicalSize::new(w, h));
+        self.window.set_outer_position(LogicalPosition::new(OFF_SCREEN, OFF_SCREEN));
     }
 
     /// Runs one command; false = this player is finished (dropped by the host).
     fn handle(&mut self, cmd: PCmd, _target: &EventLoopWindowTarget<HostMsg>) -> bool {
-        !matches!(cmd, PCmd::Shutdown)
+        match cmd {
+            PCmd::Load(id) => {
+                if self.on_watch {
+                    self.eval(&bridge_cmd(&format!("{{op:'load',id:{}}}", serde_json::to_string(&id).unwrap())));
+                } else if let Some(w) = &self.wv {
+                    let _ = w.load_url(&watch_url(&id));
+                    self.on_watch = true;
+                }
+            }
+            PCmd::Cmd(c) => {
+                if self.on_watch {
+                    self.eval(&bridge_cmd(&c));
+                }
+            }
+            PCmd::Eval(js) => self.eval(&js),
+            PCmd::Reload(id) => {
+                if let Some(w) = &self.wv {
+                    let _ = w.load_url(&watch_url(&id));
+                    self.on_watch = true;
+                }
+            }
+            PCmd::SetAd(ad) => {
+                if ad != self.ad_layout {
+                    self.ad_layout = ad;
+                    self.place();
+                }
+            }
+            PCmd::Recreate(id) => {
+                let url = if id.is_empty() { "about:blank".to_string() } else { watch_url(&id) };
+                self.build(&url);
+            }
+            PCmd::Shutdown => return false,
+            // cookies, sign-in and the skip button follow in their own items
+            PCmd::Cookies | PCmd::DeleteCookies(_) | PCmd::SkipAd | PCmd::Login | PCmd::CloseLogin | PCmd::LoginPage(_) => {}
+        }
+        true
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // the web view goes before the window it lives in
+        self.wv = None;
     }
 }

@@ -120,7 +120,7 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--play-test") {
         let id = args.get(i + 1).cloned().unwrap_or_default();
         let secs = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(20);
-        std::process::exit(play_test(&id, secs));
+        std::process::exit(hosted(move || play_test(&id, secs)));
     }
     match service::cli::parse(&args) {
         Err(e) => {
