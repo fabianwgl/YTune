@@ -228,13 +228,13 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M18 --install message on macOS
-- Status: todo
+- Status: done
 - Worker: haiku
 - Files: apps/ytune-tui/src/cmd_install.rs
 - Change: the non-Windows text says to use the .deb. On macOS, say to use `cargo install --locked --path apps/ytune-tui` and link `ytune` / `yt` to it.
 - Acceptance: `macos-port/iso.sh '"$B" --install 2>&1 | grep -q "cargo install"'` exits 0, and `git status --short` shows no new files.
 - Needs-user: n
-- Evidence:
+- Evidence: implementer (Haiku): acceptance exit 0; `--uninstall` prints the removal steps (2026-12-12).
 - Verdict:
 
 ### M19 Build and run guide

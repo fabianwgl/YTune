@@ -185,12 +185,25 @@ pub fn uninstall() -> Result<String, String> {
     Ok(out.join("\n"))
 }
 
-#[cfg(not(windows))]
+// macOS has no installer yet: build from source, then link the short names to the built binary.
+// `ln -sf` replaces existing links, so running the steps again does not fail.
+#[cfg(target_os = "macos")]
+pub fn install() -> Result<String, String> {
+    Ok("--install is not automatic on macOS. Build from the repo root, then link the short commands:\n  cargo install --locked --path apps/ytune-tui\n  ln -sf ~/.cargo/bin/ytune-tui ~/.cargo/bin/ytune\n  ln -sf ~/.cargo/bin/ytune-tui ~/.cargo/bin/yt".into())
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn install() -> Result<String, String> {
     Err("--install is for Windows; on Linux use the .deb or the tarball's install.sh".into())
 }
 
-#[cfg(not(windows))]
+// Cargo does not remove the short links, so list them for removal.
+#[cfg(target_os = "macos")]
+pub fn uninstall() -> Result<String, String> {
+    Ok("--uninstall is not automatic on macOS. Remove the links and the binary:\n  rm -f ~/.cargo/bin/ytune ~/.cargo/bin/yt\n  cargo uninstall ytune-tui".into())
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn uninstall() -> Result<String, String> {
     install()
 }
