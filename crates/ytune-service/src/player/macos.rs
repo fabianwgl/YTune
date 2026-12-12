@@ -8,12 +8,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
@@ -21,6 +23,12 @@ use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::{Window, WindowBuilder};
 use wry::{BackgroundThrottlingPolicy, WebView, WebViewBuilder, WebViewBuilderExtDarwin};
+
+/// No `yt-time` for this long from a page that was playing: its web process hangs.
+const HANG: Duration = Duration::from_secs(10);
+/// At most one hang report this often (the player's whole life, across rebuilds): should `yt-time`
+/// come slower than `HANG` for another reason, the view is not rebuilt over and over.
+const HANG_AGAIN: Duration = Duration::from_secs(60);
 
 pub(super) const NO_HOST: &str = "the web player is not available on this platform yet (browse-only)";
 const BRIDGE_JS: &str = ytune_core::player::BRIDGE_JS;
@@ -131,6 +139,11 @@ pub fn host_main(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
                 }
             }
         }
+        // while players live, wake at least once a second for the hang watchdog
+        if !exiting && !players.is_empty() {
+            players.values().for_each(Player::watch);
+            *cf = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
+        }
     });
     code
 }
@@ -196,7 +209,14 @@ fn no_hidden_throttling(wv: &WebView) {
     unsafe {
         let cfg: Retained<AnyObject> = msg_send![&*wk, configuration];
         let prefs: Retained<AnyObject> = msg_send![&*cfg, preferences];
-        let has = |s: Sel| -> bool { msg_send![&*prefs, respondsToSelector: s] };
+        let has = |s: Sel| -> bool {
+            let ok: bool = msg_send![&*prefs, respondsToSelector: s];
+            if !ok {
+                // then the page reports less often; the hang watchdog must know why
+                ytune_core::log::log("player", json!({ "ev": "webkit-pref-missing", "sel": s.name().to_string_lossy() }));
+            }
+            ok
+        };
         if has(sel!(_setHiddenPageDOMTimerThrottlingEnabled:)) {
             let _: () = msg_send![&*prefs, _setHiddenPageDOMTimerThrottlingEnabled: false];
         }
@@ -258,6 +278,13 @@ fn delete_all_cookies(wv: &WebView, done: std::sync::mpsc::Sender<Result<(), Str
     }
 }
 
+/// `process-failed`, as the other backends send it; also in the service log, which shows no player
+/// events otherwise.
+fn process_failed(emit: &Emit, kind: &str) {
+    ytune_core::log::log("player", json!({ "ev": "process-failed", "kind": kind }));
+    emit(json!({ "ev": "process-failed", "p": { "kind": kind } }));
+}
+
 fn watch_url(id: &str) -> String {
     format!("https://music.youtube.com/watch?v={id}")
 }
@@ -272,6 +299,12 @@ struct Player {
     wv: Option<WebView>,
     on_watch: bool,
     ad_layout: bool,
+    /// when the page last sent `yt-time` while playing or buffering (the bridge sends one a second);
+    /// None = not expected (no page yet, one still loading, or paused): a hang is only seen where
+    /// the music stopped, so a rebuild (which plays) never undoes a pause. A new one for each view.
+    beat: Rc<Cell<Option<Instant>>>,
+    /// when the last hang was reported (see `HANG_AGAIN`)
+    hung_at: Cell<Option<Instant>>,
     /// App Nap opt-out while this player lives: the host has no visible window, and a napping
     /// process would slow the bridge's messages and the service's own timers
     awake: Retained<ProtocolObject<dyn NSObjectProtocol>>,
@@ -292,7 +325,7 @@ impl Player {
             NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
             &NSString::from_str("YTune plays music"),
         );
-        let mut p = Player { emit, store, window, wv: None, on_watch: false, ad_layout: false, awake };
+        let mut p = Player { emit, store, window, wv: None, on_watch: false, ad_layout: false, beat: Rc::default(), hung_at: Cell::new(None), awake };
         // about:blank until the first track: cookies can be read before anything plays
         p.build("about:blank");
         Ok(p)
@@ -301,7 +334,11 @@ impl Player {
     fn build(&mut self, url: &str) {
         self.wv = None;
         let lean_js = format!("window.__YTL_LEAN_CSS = {};", serde_json::to_string(LEAN_CSS).unwrap());
-        let emit = self.emit.clone();
+        // a late callback of the old view cannot arm the new one's watchdog
+        self.beat = Rc::default();
+        let (emit, beat) = (self.emit.clone(), self.beat.clone());
+        let (dead_emit, dead_beat) = (self.emit.clone(), self.beat.clone());
+        let nav_beat = self.beat.clone();
         let mut b = WebViewBuilder::new()
             .with_url(url)
             .with_user_agent(&safari_ua())
@@ -310,7 +347,25 @@ impl Player {
             .with_initialization_script(CONSENT_JS)
             .with_initialization_script(&lean_js)
             .with_initialization_script(BRIDGE_JS)
-            .with_ipc_handler(move |req| emit(serde_json::from_str(req.body()).unwrap_or_default()));
+            .with_ipc_handler(move |req| {
+                let v: serde_json::Value = serde_json::from_str(req.body()).unwrap_or_default();
+                if v["ev"] == "yt-time" {
+                    // 1 playing, 3 buffering
+                    beat.set(matches!(v["p"]["s"].as_i64(), Some(1 | 3)).then(Instant::now));
+                }
+                emit(v);
+            })
+            // a navigation the page starts itself (a reload, the bridge's fallback): quiet until it reports
+            .with_on_page_load_handler(move |ev, _| {
+                if matches!(ev, wry::PageLoadEvent::Started) {
+                    nav_beat.set(None);
+                }
+            })
+            // the web process died (WebKit ended it, or it crashed): the service asks for a new view
+            .with_on_web_content_process_terminate_handler(move || {
+                dead_beat.set(None);
+                process_failed(&dead_emit, "terminated");
+            });
         b = match self.store {
             Some(id) => b.with_data_store_identifier(id),
             None => b.with_incognito(true),
@@ -328,6 +383,22 @@ impl Player {
             }
             Err(e) => (self.emit)(json!({ "ev": "tui-error", "p": { "where": "webview", "e": e.to_string() } })),
         }
+    }
+
+    /// The hang watchdog (called at least once a second): a page that was sending `yt-time` and went
+    /// quiet for `HANG` is reported once, as a failed process; the service then rebuilds the view.
+    fn watch(&self) {
+        if !self.beat.get().is_some_and(|t| t.elapsed() >= HANG) {
+            return;
+        }
+        // another hang soon after a rebuild waits out the rest of the minute (stays armed: no loop of
+        // rebuilds, but no hang left alone for good either)
+        if self.hung_at.get().is_some_and(|t| t.elapsed() < HANG_AGAIN) {
+            return;
+        }
+        self.beat.set(None);
+        self.hung_at.set(Some(Instant::now()));
+        process_failed(&self.emit, "unresponsive");
     }
 
     fn cookies(&self) {
@@ -360,11 +431,17 @@ impl Player {
                 if self.on_watch {
                     self.eval(&bridge_cmd(&format!("{{op:'load',id:{}}}", serde_json::to_string(&id).unwrap())));
                 } else if let Some(w) = &self.wv {
+                    self.beat.set(None);
                     let _ = w.load_url(&watch_url(&id));
                     self.on_watch = true;
                 }
             }
             PCmd::Cmd(c) => {
+                // a pause the page may not see (it could hang right now): no hang report, whose
+                // rebuild would play against it
+                if c.contains("pauseVideo") {
+                    self.beat.set(None);
+                }
                 if self.on_watch {
                     self.eval(&bridge_cmd(&c));
                 }
@@ -372,6 +449,7 @@ impl Player {
             PCmd::Eval(js) => self.eval(&js),
             PCmd::Reload(id) => {
                 if let Some(w) = &self.wv {
+                    self.beat.set(None);
                     let _ = w.load_url(&watch_url(&id));
                     self.on_watch = true;
                 }

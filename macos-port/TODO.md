@@ -185,16 +185,16 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M13 Recover from a dead or hung web process
-- Status: todo
+- Status: done
 - Worker: opus
 - Files: crates/ytune-service/src/player/macos.rs
 - Change:
   - A crash: `WebViewBuilderExtDarwin::with_on_web_content_process_terminate_handler` emits `process-failed {kind:"terminated"}`. The queue then sends `Recreate` (existing logic in `queue_session.rs`).
-  - A hang: a watchdog emits `process-failed {kind:"unresponsive"}` when the player should be playing and no bridge event has arrived for 10 s.
+  - A hang: a watchdog emits `process-failed {kind:"unresponsive"}` when the page was playing or buffering and no `yt-time` has arrived for 10 s. Paused pages are never reported (a rebuild plays, so it would undo the pause); navigations reset it; at most one report a minute (no rebuild loop if the page ever reports slower).
   - Both are also written to the service log with `ytune_core::log::log("player", …)`, since the service logs no player events.
 - Acceptance: `macos-port/iso.sh 'yton && ytplay dQw4w9WgXcQ && sleep 30 && ytraw "{\"id\":9,\"cmd\":\"player\",\"args\":{\"op\":\"eval\",\"js\":\"setTimeout(()=>{const e=Date.now()+20000;while(Date.now()<e){}},0)\"}}" && sleep 35 && grep -q process-failed "$LOG" && "$B" status --json | grep -q "\"playing\": true"'` exits 0. The page hangs for 20 s at most, so nothing is left spinning. Never kill WebKit processes: they belong to every app on the machine.
 - Needs-user: n
-- Evidence:
+- Evidence: implementer: acceptance exit 0, one `process-failed` (unresponsive) in the log, playing again; paused page + 20 s hang: no report, still paused (2026-12-12).
 - Verdict:
 
 ### M14 Standalone mode on macOS
@@ -324,6 +324,16 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Files: crates/ytune-core/src/innertube/ (search parsing), crates/ytune-service/src/queue_session.rs (`play_query`)
 - Change: check after M07. Seen on 2026-12-12: `ytune-tui play never gonna give you up` gave an empty queue, but that run used the fake player, which makes the service offline (`serve_as` sets `offline` with `fake`), so it may not be a bug. Re-check on a real isolated service; if the queue stays empty, find out whether it is the search filter, the parser, or region/language, and whether Linux behaves the same (then it belongs upstream).
 - Acceptance: `macos-port/iso.sh 'yton && "$B" play never gonna give you up && sleep 20 && "$B" queue --json | grep -q "\"videoId\""'` exits 0, or the item explains why it is upstream's.
+- Needs-user: n
+- Evidence:
+- Verdict:
+
+### M26 Recovery restarts the track from 0:00
+- Status: todo
+- Worker: opus
+- Files: crates/ytune-service/src/queue_session.rs (shared by every backend: belongs upstream)
+- Change: after `process-failed` the service sends `Recreate(self.want)` with no position, so the track starts again from 0:00 (seen on macOS during M13's review; the code is the same on Windows/Linux). Rebuild on the same position, as `reload_want` does with `&t=`, and in the same play/pause state (a crash of a paused page now autoplays). Offer it upstream rather than keep it in the port.
+- Acceptance: the M13 command, plus `"$B" status --json` after recovery shows the position within ~10 s of where the hang began (not near 0).
 - Needs-user: n
 - Evidence:
 - Verdict:
