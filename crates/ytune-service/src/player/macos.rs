@@ -4,6 +4,9 @@
 // runs on a worker thread, and players are created and driven through the host with messages.
 // Without a running host there is no player (the TUI's own main thread is the terminal).
 use super::{bridge_cmd, Emit, PCmd};
+use objc2::rc::Retained;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -176,6 +179,36 @@ fn under_temp(dir: &Path) -> bool {
     real(dir).starts_with(real(&std::env::temp_dir()))
 }
 
+/// A page nobody sees gets its timers slowed to once a second and more over time, and the bridge
+/// then reports every ~4 s instead of every second. wry's `with_background_throttling` covers only
+/// how the web content process is scheduled (throttled or suspended), so these WebKit preferences
+/// (private, hence looked up first and skipped where missing) turn the rest off: timer throttling of
+/// hidden pages, its growth, and process suppression.
+fn no_hidden_throttling(wv: &WebView) {
+    use objc2::runtime::{AnyObject, Sel};
+    use objc2::{msg_send, sel};
+    use wry::WebViewExtMacOS;
+    let wk = wv.webview();
+    // SAFETY: `configuration` and `preferences` are public WKWebView/WKWebViewConfiguration getters
+    // returning objects (the configuration is a copy, but it shares the web view's WKPreferences, and
+    // WebKit applies changes to the live page). Each setter takes one BOOL in the WebKit versions
+    // checked and is only sent after respondsToSelector:, which checks the name, not the signature.
+    unsafe {
+        let cfg: Retained<AnyObject> = msg_send![&*wk, configuration];
+        let prefs: Retained<AnyObject> = msg_send![&*cfg, preferences];
+        let has = |s: Sel| -> bool { msg_send![&*prefs, respondsToSelector: s] };
+        if has(sel!(_setHiddenPageDOMTimerThrottlingEnabled:)) {
+            let _: () = msg_send![&*prefs, _setHiddenPageDOMTimerThrottlingEnabled: false];
+        }
+        if has(sel!(_setHiddenPageDOMTimerThrottlingAutoIncreases:)) {
+            let _: () = msg_send![&*prefs, _setHiddenPageDOMTimerThrottlingAutoIncreases: false];
+        }
+        if has(sel!(_setPageVisibilityBasedProcessSuppressionEnabled:)) {
+            let _: () = msg_send![&*prefs, _setPageVisibilityBasedProcessSuppressionEnabled: false];
+        }
+    }
+}
+
 fn watch_url(id: &str) -> String {
     format!("https://music.youtube.com/watch?v={id}")
 }
@@ -190,6 +223,9 @@ struct Player {
     wv: Option<WebView>,
     on_watch: bool,
     ad_layout: bool,
+    /// App Nap opt-out while this player lives: the host has no visible window, and a napping
+    /// process would slow the bridge's messages and the service's own timers
+    awake: Retained<ProtocolObject<dyn NSObjectProtocol>>,
 }
 
 impl Player {
@@ -203,7 +239,11 @@ impl Player {
             .build(target)
             .map_err(|e| e.to_string())?;
         let store = (!under_temp(&dir)).then(|| store_id(&dir));
-        let mut p = Player { emit, store, window, wv: None, on_watch: false, ad_layout: false };
+        let awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str("YTune plays music"),
+        );
+        let mut p = Player { emit, store, window, wv: None, on_watch: false, ad_layout: false, awake };
         // about:blank until the first track: cookies can be read before anything plays
         p.build("about:blank");
         Ok(p)
@@ -232,6 +272,7 @@ impl Player {
         let built = b.build(&self.window);
         match built {
             Ok(wv) => {
+                no_hidden_throttling(&wv);
                 self.on_watch = url.contains("music.youtube.com/watch");
                 self.wv = Some(wv);
                 (self.emit)(json!({ "ev": "tui-ready", "p": { "url": url } }));
@@ -298,5 +339,7 @@ impl Drop for Player {
     fn drop(&mut self) {
         // the web view goes before the window it lives in
         self.wv = None;
+        // SAFETY: `awake` is the token beginActivityWithOptions:reason: returned, ended once
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.awake) };
     }
 }

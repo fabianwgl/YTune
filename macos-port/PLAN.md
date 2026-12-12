@@ -69,15 +69,16 @@ tao EventLoop<HostMsg> (Accessory)  run_service() / play_test()  (unchanged code
   - a WebKit store per data folder: a non-persistent one (`with_incognito`) when the folder is under the temp folder, so test runs leave nothing behind; otherwise `with_data_store_identifier` with a fixed hash of the folder (FNV-1a, stable across Rust versions, so the sign-in survives updates).
 - Keep-alive for a window nobody sees:
   - App Nap opt-out (`NSProcessInfo beginActivityWithOptions`, held while a player exists);
-  - throttling disabled;
-  - if timers still stall: an always-on borderless 1×1 window at alpha 0 instead of a hidden one.
+  - throttling disabled: wry's policy covers only process suspension; WebKit still slows the timers of a page nobody sees to once a second (the bridge then reports every ~4 s, measured), so three private WebKit preferences turn that off (`_setHiddenPageDOMTimerThrottlingEnabled:`, `…AutoIncreases:`, `_setPageVisibilityBasedProcessSuppressionEnabled:`), each sent only if the object responds to it;
+  - tried and dropped: an on-screen window at alpha 0 (events came, but playback did not advance).
 - Platform code only in new files plus narrow `cfg(target_os = "macos")` edits, so rebasing on upstream stays cheap. Windows/Linux code paths must not change.
 
 ## Risks
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| WebKit throttles or suspends the hidden page (timers, media) | track changes late, time stalls | throttling off + App Nap opt-out + 1×1 window fallback; acceptance test watches `yt-time` for 10 min (M08) |
+| WebKit throttles or suspends the hidden page (timers, media) | track changes late, time stalls | throttling off (wry policy + private WebKit preferences) + App Nap opt-out; M08 watches `yt-time` for 200 s, M08b with the screen locked |
+| Apple removes those private preferences | the bridge falls back to one event every ~4 s | each is sent only if the object responds to it, so nothing breaks; M08 shows it |
 | Google refuses sign-in in an embedded WKWebView ("browser may not be secure") | no account features | Safari user agent on the login WebView only (M10) |
 | Skip-ad needs a trusted click (Windows uses DevTools input, Linux synthetic GDK events) | skip button does nothing | synthetic `NSEvent` mouse down/up on the hidden window (M11) |
 | WebKit publishes its own Now Playing and fights souvlaki | wrong media-key target | test; disable one side (M12) |

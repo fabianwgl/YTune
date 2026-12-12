@@ -113,13 +113,13 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M08 No throttling while hidden
-- Status: todo
+- Status: done
 - Worker: opus
 - Files: crates/ytune-service/src/player/macos.rs
-- Change: hold an `NSProcessInfo` activity (App Nap opt-out) while a player exists. If `yt-time` still stalls, keep the window on screen as an always-on 1×1 window at alpha 0.
+- Change: hold an `NSProcessInfo` activity (App Nap opt-out, idle system sleep still allowed) while a player exists. Measured before the change: one `yt-time` every ~4 s, because WebKit slows the timers of a page nobody sees. Turn that off with WebKit's private preferences for hidden-page timer throttling, its growth and process suppression, each sent only where the object responds to it.
 - Acceptance: `macos-port/iso.sh '"$B" --play-test dQw4w9WgXcQ 200 > "$XDG_DATA_HOME/pt.txt"; grep -q "PLAY-TEST OK" "$XDG_DATA_HOME/pt.txt" && awk "/yt-time/{s=\$0; sub(/^\\[ */,\"\",s); t=s+0; if(n++ && t-p>2.5){print \"GAP\",p,t; g=1} p=t} END{exit (g || n<100)}" "$XDG_DATA_HOME/pt.txt"'` exits 0. That means playback advanced, at least 100 `yt-time` events arrived, and no gap between them was over 2.5 s.
 - Needs-user: n
-- Evidence:
+- Evidence: implementer: acceptance exit 0, `PLAY-TEST OK: playback advanced (yt-time events: 160)`, no gap over 2.5 s (2026-12-12; reviewer's rerun: 157 events, largest gap 1.4 s). Before the change: one event every ~4 s.
 - Verdict:
 
 ### M08b No throttling with the screen locked
