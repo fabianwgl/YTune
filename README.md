@@ -143,6 +143,10 @@ cargo packager --release -c Packager-linux.toml -f deb   # package in target/pac
 
 More details (data folder, differences from Windows) in [apps/ytune/LINUX.md](apps/ytune/LINUX.md).
 
+### macOS (terminal app, port in progress)
+
+The terminal app `ytune-tui` and its background service build on macOS 14 or newer; see [macos-port/BUILD.md](macos-port/BUILD.md).
+
 ## YTune Old
 
 The original app, kept in `old/` for reference and no longer distributed: the YouTube Music website in a native window (Tauri 2 + Svelte), with Discord Rich Presence and tray controls.

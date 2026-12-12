@@ -238,15 +238,15 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M19 Build and run guide
-- Status: todo
+- Status: done
 - Worker: haiku
 - Files: macos-port/BUILD.md (new), README.md (one line linking it)
 - Change: prerequisites (Xcode command line tools, rustup stable, macOS 14 or newer), build, install, the `ytune` / `yt` aliases, first run, sign-in, where the data lives, and known limits (no desktop app yet, no self-update).
 - Acceptance: with the prerequisites already installed (the evaluator never installs toolchains), this exits 0:
-  `T="$(mktemp -d)"; (git clone -q -b macos-port "$PWD" "$T/c" && cd "$T/c" && cargo build --locked -p ytune-tui && macos-port/iso.sh '"$B" --play-test dQw4w9WgXcQ 90 | grep -q "PLAY-TEST OK"'); rc=$?; rm -rf "$T"; exit $rc`
+  `T="$(mktemp -d)"; (git clone -q -b macos-port "$PWD" "$T/c" && cd "$T/c" && cargo build --locked -p ytune-tui && macos-port/iso.sh '"$B" --play-test dQw4w9WgXcQ 90 > "$XDG_DATA_HOME/pt.txt"; grep -q "PLAY-TEST OK" "$XDG_DATA_HOME/pt.txt"'); rc=$?; rm -rf "$T"; exit $rc`
   It builds a second target folder in temp (about 3 GB of free disk, removed afterwards).
 - Needs-user: n
-- Evidence:
+- Evidence: implementer: acceptance exit 0: fresh clone of the pushed branch, `cargo build --locked -p ytune-tui` (no shared target or cache, 42 s), isolated 90 s play-test `PLAY-TEST OK`; clone removed (2026-12-12).
 - Verdict:
 
 ## Milestone 2: desktop app and packaging (later)
