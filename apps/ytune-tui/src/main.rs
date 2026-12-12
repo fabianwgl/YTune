@@ -128,7 +128,7 @@ fn main() {
 {}", service::cli::USAGE);
             std::process::exit(2);
         }
-        Ok(Some(service::cli::Cli::Service)) => std::process::exit(run_service()),
+        Ok(Some(service::cli::Cli::Service)) => std::process::exit(hosted(run_service)),
         Ok(Some(c)) => {
             let json = matches!(c, service::cli::Cli::Status { json: true } | service::cli::Cli::Queue { json: true });
             let (code, out) = service::cli::run(c, &service::ipc::endpoint(), &service::daemon::spawn_detached);
@@ -309,6 +309,18 @@ fn play_test(id: &str, secs: u64) -> i32 {
     drop(h);
     println!("{} (yt-time events: {times})", if playing_seen { "PLAY-TEST OK: playback advanced" } else { "PLAY-TEST: no advancing playback seen" });
     if playing_seen { 0 } else { 1 }
+}
+
+/// macOS: windows and web views only work on the main thread, so `work` runs on a worker thread while
+/// the main thread hosts the player. Elsewhere it simply runs.
+#[cfg(target_os = "macos")]
+fn hosted(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
+    player::macos::host_main(work)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hosted(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
+    work()
 }
 
 /// The background service (`ytune service`, normally started detached by `ytune on`).
