@@ -162,13 +162,14 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M11 Skip-ad click
-- Status: todo
+- Status: doing
 - Worker: opus
-- Files: crates/ytune-service/src/player/macos.rs
-- Change: `PCmd::SkipAd` calls `evaluate_script_with_callback("window.__ytuneSkipRect ? window.__ytuneSkipRect() : null")`. On a rect, it synthesizes `NSEvent` left mouse down/up at the rect center in the player window and emits `tui-skip {found, onBtn}`. Same contract as `win.rs` `skip_ad`.
-- Acceptance: signed out, play tracks until a skippable ad appears. Skip in the TUI skips it, and the service log shows `tui-skip` with `found:true` (the backend logs it with `ytune_core::log::log`, since the service logs no player events).
+- Files: crates/ytune-service/src/player/macos.rs, crates/ytune-service/Cargo.toml (NSGeometry feature), macos-port/checks/skip-click.sh
+- Change: `PCmd::SkipAd` calls `evaluate_script_with_callback("window.__ytuneSkipRect ? window.__ytuneSkipRect() : null")`; the answer goes back to the host loop (`HostMsg::SkipAt`), which synthesizes `NSEvent` left mouse down/up at the rect center and hands them straight to the web view (`mouseDown:`/`mouseUp:`, not the window, so nothing is activated or focused), then emits `tui-skip {found, onBtn}`. Same contract as `win.rs` `skip_ad`.
+- Pre-check, no person needed: `macos-port/iso.sh '. macos-port/checks/skip-click.sh'` exits 0 (a planted button with the skip class that only a trusted click removes).
+- Acceptance: signed out, play tracks until a skippable ad appears (with the consent rejected, ads were rare in testing). Skip in the TUI skips it, and the service log shows `tui-skip` with `found:true` (the backend logs it with `ytune_core::log::log`, since the service logs no player events).
 - Needs-user: y
-- Evidence:
+- Evidence: implementer: code in; pre-check exit 0 (planted button removed only by a trusted click: found:true,onBtn:true, then found:false); reviewer also saw the full trusted event sequence at the exact pixel in the 1280×720 ad layout, front app unchanged. Real ad not seen yet (none in ~8 signed-out runs): the acceptance still needs a person (2026-12-12).
 - Verdict:
 
 ### M12 Media keys and Now Playing

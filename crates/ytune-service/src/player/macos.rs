@@ -71,6 +71,9 @@ pub(super) enum HostMsg {
     Create { id: u64, dir: PathBuf, emit: Emit, ready: Sender<Result<(), String>> },
     /// A command for one player; `Shutdown` also removes it (window and web view are dropped).
     Cmd(u64, PCmd),
+    /// The skip button's place, as the page of view `gen` reported it (`SkipAd` asks for it): click
+    /// it there, unless the view was rebuilt meanwhile.
+    SkipAt { id: u64, gen: u64, at: serde_json::Value },
     /// The worker is done: close everything and return `code` from `host_main`.
     Exit(i32),
 }
@@ -129,6 +132,11 @@ pub fn host_main(work: impl FnOnce() -> i32 + Send + 'static) -> i32 {
                     let keep = players.get_mut(&id).map(|p| p.handle(c, target)).unwrap_or(true);
                     if !keep {
                         players.remove(&id);
+                    }
+                }
+                HostMsg::SkipAt { id, gen, at } => {
+                    if let Some(p) = players.get(&id) {
+                        p.click_skip(gen, &at);
                     }
                 }
                 HostMsg::Exit(c) => {
@@ -292,6 +300,9 @@ fn watch_url(id: &str) -> String {
 /// One hidden player: a borderless window kept off-screen (shown, like on Windows and Linux: a never
 /// shown web view is the first one WebKit slows down) with the official web player in it.
 struct Player {
+    id: u64,
+    /// counts the web views built, so an answer from an older one is recognised
+    gen: u64,
     emit: Emit,
     /// the WebKit store of this data folder; None = a throwaway one (data folder under the temp folder)
     store: Option<[u8; 16]>,
@@ -311,7 +322,7 @@ struct Player {
 }
 
 impl Player {
-    fn new(_id: u64, dir: PathBuf, emit: Emit, target: &EventLoopWindowTarget<HostMsg>) -> Result<Player, String> {
+    fn new(id: u64, dir: PathBuf, emit: Emit, target: &EventLoopWindowTarget<HostMsg>) -> Result<Player, String> {
         let window = WindowBuilder::new()
             .with_title("YTune player")
             .with_decorations(false)
@@ -325,7 +336,7 @@ impl Player {
             NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
             &NSString::from_str("YTune plays music"),
         );
-        let mut p = Player { emit, store, window, wv: None, on_watch: false, ad_layout: false, beat: Rc::default(), hung_at: Cell::new(None), awake };
+        let mut p = Player { id, gen: 0, emit, store, window, wv: None, on_watch: false, ad_layout: false, beat: Rc::default(), hung_at: Cell::new(None), awake };
         // about:blank until the first track: cookies can be read before anything plays
         p.build("about:blank");
         Ok(p)
@@ -336,6 +347,7 @@ impl Player {
         let lean_js = format!("window.__YTL_LEAN_CSS = {};", serde_json::to_string(LEAN_CSS).unwrap());
         // a late callback of the old view cannot arm the new one's watchdog
         self.beat = Rc::default();
+        self.gen += 1;
         let (emit, beat) = (self.emit.clone(), self.beat.clone());
         let (dead_emit, dead_beat) = (self.emit.clone(), self.beat.clone());
         let nav_beat = self.beat.clone();
@@ -399,6 +411,56 @@ impl Player {
         self.beat.set(None);
         self.hung_at.set(Some(Instant::now()));
         process_failed(&self.emit, "unresponsive");
+    }
+
+    /// Clicks the skip button at the place the page gave (CSS pixels from the top left, the center of
+    /// the button), as a real mouse click: the page only accepts trusted clicks. The events go
+    /// straight to the web view, not through the window, so nothing gets activated or focused.
+    fn click_skip(&self, gen: u64, at: &serde_json::Value) {
+        let (Some(x), Some(y), Some(wv)) = (at["x"].as_f64(), at["y"].as_f64(), &self.wv) else {
+            return self.skip_result(false, &serde_json::Value::Null);
+        };
+        if gen != self.gen {
+            return self.skip_result(false, &serde_json::Value::Null);
+        }
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        use objc2_foundation::NSPoint;
+        use wry::WebViewExtMacOS;
+        let view = wv.webview();
+        let win = wv.ns_window();
+        // window coordinates start at the bottom left; the web view fills the window
+        let p = NSPoint::new(x, view.frame().size.height - y);
+        let now = NSProcessInfo::processInfo().systemUptime();
+        let mut sent = 0;
+        for (ty, down) in [(NSEventType::LeftMouseDown, true), (NSEventType::LeftMouseUp, false)] {
+            let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                ty,
+                p,
+                NSEventModifierFlags::empty(),
+                now,
+                win.windowNumber(),
+                None,
+                0,
+                1,
+                if down { 1.0 } else { 0.0 },
+            );
+            if let Some(e) = e {
+                if down {
+                    view.mouseDown(&e);
+                } else {
+                    view.mouseUp(&e);
+                }
+                sent += 1;
+            }
+        }
+        // found = clicked: both events went out
+        self.skip_result(sent == 2, &at["onBtn"]);
+    }
+
+    /// `tui-skip` as on the other platforms; also in the service log, which shows no player events.
+    fn skip_result(&self, found: bool, on_btn: &serde_json::Value) {
+        ytune_core::log::log("player", json!({ "ev": "tui-skip", "found": found, "onBtn": on_btn }));
+        (self.emit)(json!({ "ev": "tui-skip", "p": { "found": found, "onBtn": on_btn } }));
     }
 
     fn cookies(&self) {
@@ -472,8 +534,21 @@ impl Player {
                 }
             },
             PCmd::Shutdown => return false,
-            // sign-in and the skip button follow in their own items
-            PCmd::SkipAd | PCmd::Login | PCmd::CloseLogin | PCmd::LoginPage(_) => {}
+            // sign-in follows in its own item
+            PCmd::SkipAd => {
+                if let Some(w) = &self.wv {
+                    // the answer comes on the main thread, but in a closure that must be Send: the host
+                    // loop gets the place and clicks (see `click_skip`)
+                    let (id, gen) = (self.id, self.gen);
+                    let asked = w.evaluate_script_with_callback("window.__ytuneSkipRect ? window.__ytuneSkipRect() : null", move |r| {
+                        post(HostMsg::SkipAt { id, gen, at: serde_json::from_str(&r).unwrap_or_default() });
+                    });
+                    if asked.is_err() {
+                        self.skip_result(false, &serde_json::Value::Null);
+                    }
+                }
+            }
+            PCmd::Login | PCmd::CloseLogin | PCmd::LoginPage(_) => {}
         }
         true
     }
