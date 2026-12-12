@@ -178,8 +178,18 @@ fn update_binary(v: &str, exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Shown on macOS instead of installing: upstream publishes no macOS build (the TUI's `:update`
+/// uses this text too).
+pub const MACOS_NOT_PUBLISHED: &str = "Updates are not published for macOS. Update from source: git pull && cargo install --locked --path apps/ytune-tui";
+
 pub fn main(args: &[String]) -> i32 {
     let check = args.iter().any(|a| a == "--check");
+    // first thing: upstream publishes no macOS build, a download would fetch the Linux one.
+    // --check downloads nothing, so it still runs on macOS (see the hint below).
+    if !check && cfg!(target_os = "macos") {
+        eprintln!("{MACOS_NOT_PUBLISHED}");
+        return 1;
+    }
     // YTUNE_UPDATE_FROM: pretend to be an older version (tests the whole update path)
     let from = std::env::var("YTUNE_UPDATE_FROM").ok();
     let cur = from.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
@@ -202,6 +212,10 @@ pub fn main(args: &[String]) -> i32 {
     let method = detect(&exe);
     println!("YTune TUI {latest} is available (this is {cur}).");
     if check {
+        // macOS has no published build to install: say how to get the new version from source
+        if cfg!(target_os = "macos") {
+            println!("Update from source: git pull && cargo install --locked --path apps/ytune-tui");
+        }
         return 0;
     }
     let r = match method {

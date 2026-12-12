@@ -208,13 +208,13 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M16 Update command on macOS
-- Status: todo
+- Status: done
 - Worker: haiku
 - Files: apps/ytune-tui/src/self_update.rs, the TUI update button/footer code
 - Change: upstream publishes no macOS asset, so `fetch_binary` would download a Linux tarball. On macOS: `ytune-tui update` prints `Updates are not published for macOS. Update from source: git pull && cargo install --locked --path apps/ytune-tui` before any download. Hide the Install button (the update check may still show the new version).
 - Acceptance: `macos-port/iso.sh 'cp "$B" "$XDG_DATA_HOME/yt" && TMPDIR="$XDG_DATA_HOME" YTUNE_UPDATE_FROM=0.0.1 "$XDG_DATA_HOME/yt" update > "$XDG_DATA_HOME/u.txt" 2>&1; grep -q "not published for macOS" "$XDG_DATA_HOME/u.txt" && cmp -s "$B" "$XDG_DATA_HOME/yt" && ! ls -d "$XDG_DATA_HOME"/ytune-tui-update-* 2>/dev/null'` exits 0. The copy runs with its temp folder inside the run's folder, so a wrong build replaces only the copy and downloads nothing into the real temp folder.
 - Needs-user: n
-- Evidence:
+- Evidence: implementer (Haiku): acceptance exit 0; `update --check` reports the new version plus the source hint; `:update` only shows a notice; `cargo test --locked -p ytune-tui --bins` 163 passed (2026-12-12).
 - Verdict:
 
 ### M17 Icon font on macOS

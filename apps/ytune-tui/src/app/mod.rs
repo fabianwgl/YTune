@@ -816,8 +816,11 @@ impl State {
                 if std::mem::take(&mut self.update_quiet) && !matches!(r, Ok(Some(_))) {
                     return vec![];
                 }
+                // macOS: no build to install, so no install button (the note still shows the version)
                 if let Ok(Some(v)) = &r {
-                    self.update_ready = Some(v.clone());
+                    if !cfg!(target_os = "macos") {
+                        self.update_ready = Some(v.clone());
+                    }
                 }
                 let note = match r {
                     Ok(Some(v)) => ytune_core::i18n::trf("Nova versão disponível: {}", &[&v]),

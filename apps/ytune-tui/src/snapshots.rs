@@ -3003,6 +3003,7 @@ fn scrobble_tracker_in_the_playing_state() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))]
 fn update_ready_offers_install_in_footer_and_settings() {
     let mut st = state();
     st.update(Msg::Update(Ok(Some("9.9.9".into()))));
@@ -3019,6 +3020,21 @@ fn update_ready_offers_install_in_footer_and_settings() {
         println!("{home}\n{set}");
     }
     assert!(!crate::self_update::requested());
+}
+
+/// macOS: no build is published, so a newer version offers no install, neither in the footer nor
+/// in the settings.
+#[test]
+#[cfg(target_os = "macos")]
+fn update_found_on_macos_offers_no_install() {
+    let mut st = state();
+    st.update(Msg::Update(Ok(Some("9.9.9".into()))));
+    assert!(st.update_ready.is_none());
+    let home = render(&st, 100, 30);
+    assert!(!home.lines().last().unwrap().contains("Instalar"), "{home}");
+    assert!(!st.hits.borrow().buttons.iter().any(|(_, a)| *a == crate::input::keymap::Action::Command("update".into())));
+    st.screen = Screen::Settings;
+    assert!(!render(&st, 100, 30).contains("Instalar 9.9.9"));
 }
 
 #[test]

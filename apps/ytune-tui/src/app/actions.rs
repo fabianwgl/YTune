@@ -717,6 +717,12 @@ impl State {
                 self.go_screen(Screen::Settings)
             }
             Command::Update => {
+                // no macOS build is published: nothing to install, and quitting would only
+                // bring the terminal back for nothing
+                if cfg!(target_os = "macos") {
+                    self.toast(crate::self_update::MACOS_NOT_PUBLISHED);
+                    return vec![];
+                }
                 // the terminal is given back first (sudo may ask for a password), see self_update
                 crate::self_update::request();
                 self.quit = true;
