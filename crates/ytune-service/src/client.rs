@@ -270,9 +270,26 @@ fn process_running(pid: u32) -> bool {
             .map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
             .unwrap_or(false)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
         std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // signal 0 sends nothing: ESRCH means the process is gone, EPERM means it exists under another user
+        let Ok(p) = libc::pid_t::try_from(pid) else { return false };
+        if p == 0 {
+            return false; // pid 0 would mean our own process group
+        }
+        if unsafe { libc::kill(p, 0) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -480,5 +497,15 @@ mod tests {
         ipc::Client::connect(&ep).unwrap().call("shutdown", json!({})).unwrap();
         b.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_running_sees_self_and_exited_child() {
+        assert!(process_running(std::process::id()));
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!process_running(pid));
     }
 }
