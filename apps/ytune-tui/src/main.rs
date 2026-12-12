@@ -40,6 +40,14 @@ fn init_i18n(lang: &str) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "macos")]
+    let mut args = args;
+    // the player cannot run on the terminal's main thread here: drop the flag everywhere below
+    #[cfg(target_os = "macos")]
+    if args.iter().any(|a| a == "--standalone") {
+        eprintln!("--standalone is not available on macOS; using the background service");
+        args.retain(|a| a != "--standalone");
+    }
     // before anything can replace the file (an update from inside the TUI reopens this path)
     let exe = std::env::current_exe().unwrap_or_default();
     if args.iter().any(|a| a == "--version" || a == "-V") {

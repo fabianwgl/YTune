@@ -198,13 +198,13 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M14 Standalone mode on macOS
-- Status: todo
+- Status: done
 - Worker: haiku
 - Files: apps/ytune-tui/src/main.rs
 - Change: `--standalone` cannot host the player on macOS, because the main thread is the terminal. At the top of `main`, on macOS, print `--standalone is not available on macOS; using the background service` to stderr when the flag is given, and ignore the flag.
 - Acceptance: `macos-port/iso.sh '"$B" --standalone status --json 2>&1 | grep -q "not available on macOS"'` exits 0.
 - Needs-user: n
-- Evidence:
+- Evidence: implementer (Haiku): acceptance exit 0; `--standalone status --json` prints the macOS note on stderr and answers (2026-12-12).
 - Verdict:
 
 ### M16 Update command on macOS
