@@ -328,7 +328,9 @@ mod tests {
         let mut l = Listener::bind(&ep).unwrap();
         assert_eq!(Listener::bind(&ep).err(), Some(BindError::InUse));
         let t = std::thread::spawn(move || {
-            for _ in 0..2 {
+            // unix: the InUse check above leaves a probe connection in the backlog; it is accepted first and ends at once
+            let n = if cfg!(unix) { 3 } else { 2 };
+            for _ in 0..n {
                 let s = l.accept().unwrap();
                 let mut w = s.try_clone().unwrap();
                 let mut r = BufReader::new(s);
