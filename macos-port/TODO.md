@@ -133,18 +133,18 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M09 Cookies read and delete
-- Status: todo
+- Status: done
 - Worker: opus
-- Files: crates/ytune-service/src/player/macos.rs
+- Files: crates/ytune-service/src/player/macos.rs, crates/ytune-service/Cargo.toml, Cargo.lock
 - Change:
-  - `PCmd::Cookies` calls `cookies_for_url("https://music.youtube.com")` and emits `tui-cookies {ok, cookies{name:value}}` (or `{ok:false,e}`).
-  - `PCmd::DeleteCookies` deletes every cookie from `cookies()` whose domain ends with `google.com` or `youtube.com`, then answers on the channel.
-  - The wry calls block for up to 1 s on the main thread; retry once on a timeout.
+  - `PCmd::Cookies` reads `cookies()` and keeps those the browser would send to music.youtube.com (domain match done here: wry's `cookies_for_url` compares domains exactly and misses `.youtube.com`), then emits `tui-cookies {ok, cookies{name:value}}` (or `{ok:false,e}`). The wry call blocks for up to 1 s on the main thread; retry once on a timeout.
+  - `PCmd::DeleteCookies` removes every cookie of the player's store through WebKit (`removeDataOfTypes:[cookies]`, as Windows' DeleteAllCookies) and answers on the channel from WebKit's completion. Found while building it: wry's `delete_cookie` drops the leading dot of the domain, so `.youtube.com` cookies (the sign-in) were never deleted.
+  - New macOS dependencies `objc2-web-kit` and `block2`, same versions wry uses (Cargo.lock gains 2 dependency-list lines).
 - Acceptance, both must pass:
-  1. `macos-port/iso.sh '"$B" --play-test dQw4w9WgXcQ 30 | grep -q "cookies ok=true"'` exits 0 (the count may be 0 in a fresh store).
-  2. `macos-port/iso.sh 'yton && ytplay dQw4w9WgXcQ && sleep 15 && ytraw "{\"id\":9,\"cmd\":\"player\",\"args\":{\"op\":\"delete_cookies\"}}" | grep -q "\"ok\":true"'` exits 0.
+  1. `macos-port/iso.sh '"$B" --play-test dQw4w9WgXcQ 30 > "$XDG_DATA_HOME/pt.txt"; grep -q "cookies ok=true" "$XDG_DATA_HOME/pt.txt"'` exits 0 (the count may be 0 in a fresh store).
+  2. `macos-port/iso.sh 'yton && ytplay dQw4w9WgXcQ && sleep 15 && ytraw "{\"id\":10,\"cmd\":\"player\",\"args\":{\"op\":\"eval\",\"js\":\"document.cookie=\\\"SAPISID=m09probe;domain=.youtube.com;path=/;secure\\\"\"}}" && sleep 1 && ytraw "{\"id\":11,\"cmd\":\"player\",\"args\":{\"op\":\"cookies\"}}" && sleep 3 && ytraw "{\"id\":12,\"cmd\":\"get_cookies\"}" | grep -q m09probe && ytraw "{\"id\":13,\"cmd\":\"player\",\"args\":{\"op\":\"delete_cookies\"}}" | grep -q "\"ok\":true" && ytraw "{\"id\":14,\"cmd\":\"player\",\"args\":{\"op\":\"cookies\"}}" && sleep 3 && ytraw "{\"id\":15,\"cmd\":\"get_cookies\"}" > "$XDG_DATA_HOME/c.txt" && grep -q "\"ok\":true" "$XDG_DATA_HOME/c.txt" && ! grep -q m09probe "$XDG_DATA_HOME/c.txt"'` exits 0. It plants a `.youtube.com` probe cookie, sees it read, deletes, and sees it gone. The probe must be named `SAPISID` (or `__Secure-3PAPISID`): `get_cookies` returns cookies only when they look signed in, so with another name the check would pass without ever seeing the cookie.
 - Needs-user: n
-- Evidence:
+- Evidence: implementer: acceptance 1 exit 0 (`cookies ok=true`); acceptance 2 (probe cookie read, then gone after delete) exit 0 (2026-12-12). Before the WebKit delete, wry's delete_cookie left 6 of 6 cookies.
 - Verdict:
 
 ### M10 Sign-in window

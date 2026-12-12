@@ -209,6 +209,55 @@ fn no_hidden_throttling(wv: &WebView) {
     }
 }
 
+/// wry's cookie calls wait for WebKit by running the main run loop for up to 1 s; on a timeout, one
+/// more try.
+fn twice<T>(f: impl Fn() -> wry::Result<T>) -> Result<T, String> {
+    f().or_else(|_| f()).map_err(|e| e.to_string())
+}
+
+/// The cookies the browser would send to music.youtube.com, as name -> value (what WebView2's
+/// GetCookies gives on Windows). wry's `cookies_for_url` compares domains exactly and so misses
+/// the `.youtube.com` ones that carry the sign-in, so the domains are matched here. Coarser than a
+/// browser: wry hands the domain over without its leading dot (a host-only `youtube.com` cookie looks
+/// like a `.youtube.com` one) and paths are not checked. The sign-in cookies live on `.youtube.com`
+/// only, so that does not change what the service sees.
+fn music_cookies(wv: &WebView) -> Result<ytune_core::player::Cookies, String> {
+    const HOST: &str = "music.youtube.com";
+    let all = twice(|| wv.cookies())?;
+    Ok(all
+        .iter()
+        .filter(|c| {
+            c.domain().is_some_and(|d| {
+                let d = d.trim_start_matches('.');
+                HOST == d || HOST.ends_with(&format!(".{d}"))
+            })
+        })
+        .map(|c| (c.name().to_string(), c.value().to_string()))
+        .collect())
+}
+
+/// Signing out: every cookie of this player's store goes (the store is YTune's own; Windows does the
+/// same with DeleteAllCookies), and `done` hears when WebKit has finished. Through WebKit itself:
+/// wry's `delete_cookie` rebuilds the cookie without the leading dot of its domain, so WebKit looks
+/// for a host-only cookie and the `.youtube.com` ones that carry the sign-in stay.
+fn delete_all_cookies(wv: &WebView, done: std::sync::mpsc::Sender<Result<(), String>>) {
+    use objc2_foundation::{NSDate, NSSet};
+    use objc2_web_kit::WKWebsiteDataTypeCookies;
+    use wry::WebViewExtMacOS;
+    let wk = wv.webview();
+    let answer = block2::RcBlock::new(move || {
+        let _ = done.send(Ok(()));
+    });
+    // SAFETY: public WebKit API, called on the main thread with live objects. WebKit copies the block
+    // for the asynchronous call (so `answer` may drop here) and calls it once, on the main thread; it
+    // only sends on a channel. Should it never come, the caller's 5 s wait ends with an error.
+    unsafe {
+        let store = wk.configuration().websiteDataStore();
+        let types = NSSet::from_slice(&[WKWebsiteDataTypeCookies]);
+        store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &answer);
+    }
+}
+
 fn watch_url(id: &str) -> String {
     format!("https://music.youtube.com/watch?v={id}")
 }
@@ -281,6 +330,16 @@ impl Player {
         }
     }
 
+    fn cookies(&self) {
+        let Some(wv) = &self.wv else {
+            return (self.emit)(json!({ "ev": "tui-cookies", "p": { "ok": false, "e": "player not ready" } }));
+        };
+        match music_cookies(wv) {
+            Ok(c) => (self.emit)(json!({ "ev": "tui-cookies", "p": { "ok": true, "cookies": c } })),
+            Err(e) => (self.emit)(json!({ "ev": "tui-cookies", "p": { "ok": false, "e": e } })),
+        }
+    }
+
     fn eval(&self, js: &str) {
         if let Some(w) = &self.wv {
             let _ = w.evaluate_script(js);
@@ -327,9 +386,16 @@ impl Player {
                 let url = if id.is_empty() { "about:blank".to_string() } else { watch_url(&id) };
                 self.build(&url);
             }
+            PCmd::Cookies => self.cookies(),
+            PCmd::DeleteCookies(tx) => match &self.wv {
+                Some(w) => delete_all_cookies(w, tx),
+                None => {
+                    let _ = tx.send(Err("player not ready".into()));
+                }
+            },
             PCmd::Shutdown => return false,
-            // cookies, sign-in and the skip button follow in their own items
-            PCmd::Cookies | PCmd::DeleteCookies(_) | PCmd::SkipAd | PCmd::Login | PCmd::CloseLogin | PCmd::LoginPage(_) => {}
+            // sign-in and the skip button follow in their own items
+            PCmd::SkipAd | PCmd::Login | PCmd::CloseLogin | PCmd::LoginPage(_) => {}
         }
         true
     }
