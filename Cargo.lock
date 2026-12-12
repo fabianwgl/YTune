@@ -8645,6 +8645,7 @@ dependencies = [
 name = "ytune-media"
 version = "0.1.0"
 dependencies = [
+ "objc2 0.6.5",
  "souvlaki",
  "windows 0.62.2",
 ]

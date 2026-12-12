@@ -173,16 +173,17 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M12 Media keys and Now Playing
-- Status: todo
+- Status: doing
 - Worker: opus
-- Files: crates/ytune-media/src/mpris.rs (module naming only if needed), crates/ytune-service/src/player/macos.rs
+- Files: crates/ytune-media/src/mpris.rs, crates/ytune-media/src/lib.rs (docs), crates/ytune-media/Cargo.toml (objc2 on macOS), Cargo.lock (one dependency-list line); crates/ytune-service/src/player/macos.rs if WebKit's own Now Playing has to be turned off
 - Change:
   - Confirm that souvlaki (its macOS backend, reached through the `not(windows)` path) shows the track in Control Center and gets play/pause/next/prev from the media keys while the host loop runs.
   - souvlaki calls MPNowPlayingInfoCenter on the caller's thread (the service worker) with no autorelease pool. Wrap the updates in `objc2::rc::autoreleasepool` (or route them through the host) so a long-running service does not leak.
   - If WebKit's own Now Playing takes over, turn one side off.
+  - Done so far, macOS only: souvlaki's `start`, `update`, `clear` and its drop run inside an autorelease pool (its cover download runs on a GCD queue: GCD's pools, drain timing not guaranteed). souvlaki also leaks the strings and the cover image of every metadata send (+1 retained, no pool helps), so the metadata is sent only when the track changes; a pause or seek sends only the state. Turning media off clears Control Center first. Whether Control Center shows YTune or WebKit's page, and the keys, need a person.
 - Acceptance: a person presses the keyboard play/pause, next and previous keys and uses Control Center. The TUI follows, and Control Center shows the right title and cover.
 - Needs-user: y
-- Evidence:
+- Evidence: implementer: isolated runs with media controls on (≤20 s each): media on → pause → play → media off, still playing, no errors; reviewer's run with OBJC_DEBUG_MISSING_POOLS=YES: 0 missing-pool autoreleases on the media thread; Linux branch type-checks (armv7 musl target). Control Center and the keys still need a person (2026-12-12).
 - Verdict:
 
 ### M13 Recover from a dead or hung web process

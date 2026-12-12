@@ -1,5 +1,5 @@
 //! System media controls (media keys, the OS media panel / sound applet): SMTC on Windows, MPRIS
-//! (D-Bus) on Linux. One small API for both apps: start with a name and a command callback, then
+//! (D-Bus) on Linux, Now Playing (MPNowPlayingInfoCenter) on macOS. One small API for both apps: start with a name and a command callback, then
 //! push the track and play state with `update`. Dropping the `Media` unregisters it.
 use std::time::Duration;
 
@@ -12,7 +12,8 @@ mod mpris;
 #[cfg(not(windows))]
 use crate::mpris as imp;
 
-/// A command from the OS. Called on a platform thread (D-Bus / WinRT threadpool): hop to your own loop.
+/// A command from the OS. Called on a platform thread (D-Bus / WinRT threadpool / macOS main thread):
+/// hop to your own loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MediaCmd {
     Toggle,

@@ -11,3 +11,7 @@ windows = { version = "=0.62.2", features = ["Foundation", "Media", "Media_Playb
 
 [target.'cfg(not(windows))'.dependencies]
 souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
+
+# macOS: souvlaki's Now Playing calls make autoreleased objects on the calling thread
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
