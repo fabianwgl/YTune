@@ -11,6 +11,8 @@ use std::sync::Arc;
 pub mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(windows)]
 mod win;
 
@@ -109,7 +111,17 @@ pub fn start(dir: std::path::PathBuf, _gpu_off: bool, emit: Emit) -> Result<Play
     Ok(PlayerHandle::new(Box::new(move |c| tx.send(c).is_ok())))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+/// macOS: through the main-thread host (`macos::host_main`); without one there is no player. WebKit
+/// keeps its own acceleration policy, so `gpu_off` is ignored as on Linux.
+#[cfg(target_os = "macos")]
+pub fn start(dir: std::path::PathBuf, _gpu_off: bool, emit: Emit) -> Result<PlayerHandle, String> {
+    if fake_requested() {
+        return Ok(fake::start(emit, None));
+    }
+    Ok(PlayerHandle::new(macos::spawn(dir, emit)?))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn start(_dir: std::path::PathBuf, _gpu_off: bool, emit: Emit) -> Result<PlayerHandle, String> {
     if fake_requested() {
         return Ok(fake::start(emit, None));

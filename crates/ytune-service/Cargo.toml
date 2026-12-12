@@ -37,3 +37,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[[test]]
+# runs on the main thread (no harness): the macOS player host needs it
+name = "macos_host"
+harness = false
