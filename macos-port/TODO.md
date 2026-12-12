@@ -218,13 +218,13 @@ Plan and background: [PLAN.md](PLAN.md). Branch `macos-port`.
 - Verdict:
 
 ### M17 Icon font on macOS
-- Status: todo
+- Status: done
 - Worker: haiku
 - Files: apps/ytune-tui/src/icons_install.rs
 - Change: on macOS, install to `~/Library/Fonts`, with the path built from `$HOME` (the `dirs` crate), skip `fc-cache`, and check by file instead of `fc-list`. Windows Terminal and Konsole steps are skipped.
 - Acceptance: `macos-port/iso.sh 'H="$XDG_DATA_HOME/home"; mkdir -p "$H"; HOME="$H" "$B" --install-icons && ls "$H"/Library/Fonts/* && HOME="$H" "$B" --check-icons 2>&1 | grep -q "^\[ok\]  font file" && HOME="$H" "$B" --uninstall-icons && ! ls "$H"/Library/Fonts/* 2>/dev/null'` exits 0. `HOME` is set per command only, never exported, and the check reads the output line (`--check-icons` may exit 1 without a terminal).
 - Needs-user: n
-- Evidence:
+- Evidence: implementer (Haiku): acceptance exit 0 with HOME in the isolated folder: installed to Library/Fonts, `[ok]  font file`, removed (2026-12-12).
 - Verdict:
 
 ### M18 --install message on macOS

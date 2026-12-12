@@ -2,7 +2,7 @@
 // current user, so the TUI can draw the same icons. A terminal draws text with its own font: on Windows
 // the font is added as a fallback to Windows Terminal's profiles (with the user's consent, see
 // fontsetup::patch_wt) and a "YTune" profile fragment stays as a launcher shortcut. On Linux fontconfig
-// falls back to any installed font by itself.
+// falls back to any installed font by itself; on macOS the system does, for fonts in ~/Library/Fonts.
 use std::path::PathBuf;
 
 const FONT: &[u8] = include_bytes!("../assets/icons/ytune-tui-icons.ttf");
@@ -53,7 +53,13 @@ pub fn fragment_path() -> PathBuf {
     local().join(r"Microsoft\Windows Terminal\Fragments\YTune\ytune.json")
 }
 
-#[cfg(not(windows))]
+// macOS reads user fonts from ~/Library/Fonts and has no fontconfig cache to refresh.
+#[cfg(target_os = "macos")]
+fn font_path() -> PathBuf {
+    dirs::home_dir().unwrap_or_default().join("Library/Fonts").join(FILE)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn font_path() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".local/share"));
     base.join("fonts").join(FILE)
@@ -130,6 +136,7 @@ pub fn install() -> Result<String, String> {
     }
     #[cfg(not(windows))]
     {
+        #[cfg(not(target_os = "macos"))]
         let _ = std::process::Command::new("fc-cache").arg("-f").status();
         Ok(format!("Font installed: {}", font.display()))
     }
@@ -181,7 +188,7 @@ pub fn uninstall() -> Result<String, String> {
             let _ = std::fs::remove_dir(d);
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = std::process::Command::new("fc-cache").arg("-f").status();
     }
@@ -219,7 +226,8 @@ pub fn installed() -> bool {
     if font_path().is_file() {
         return true;
     }
-    std::process::Command::new("fc-list").output().map(|o| String::from_utf8_lossy(&o.stdout).contains("YTune TUI Icons")).unwrap_or(false)
+    // no fontconfig on macOS: the file is the whole answer
+    !cfg!(target_os = "macos") && std::process::Command::new("fc-list").output().map(|o| String::from_utf8_lossy(&o.stdout).contains("YTune TUI Icons")).unwrap_or(false)
 }
 
 /// Windows Terminal only loads fonts when it starts: Some(true) when its (earliest) process started
@@ -265,10 +273,13 @@ pub fn check_lines() -> Vec<(String, bool)> {
     {
         let f = font_path();
         v.push((format!("font file {}", f.display()), f.is_file()));
-        let fc = std::process::Command::new("fc-list").output().map(|o| String::from_utf8_lossy(&o.stdout).contains("YTune TUI Icons"));
-        match fc {
-            Ok(seen) => v.push(("fontconfig sees \"YTune TUI Icons\" (fc-list)".into(), seen)),
-            Err(_) => v.push(("fc-list not found: cannot ask fontconfig".into(), false)),
+        #[cfg(not(target_os = "macos"))]
+        {
+            let fc = std::process::Command::new("fc-list").output().map(|o| String::from_utf8_lossy(&o.stdout).contains("YTune TUI Icons"));
+            match fc {
+                Ok(seen) => v.push(("fontconfig sees \"YTune TUI Icons\" (fc-list)".into(), seen)),
+                Err(_) => v.push(("fc-list not found: cannot ask fontconfig".into(), false)),
+            }
         }
     }
     #[cfg(windows)]
